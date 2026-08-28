@@ -54,6 +54,12 @@ export class Fetcher {
         customFromDate?: string,
         customToDate?: string,
     ): Promise<UserDetails | string> {
+        // The GraphQL API needs a token. Without one, fall back to the public
+        // contributions calendar so the service works with no secret at all.
+        if (!process.env.TOKEN) {
+            return this.fetchPublicContributions(days, customFromDate, customToDate);
+        }
+
         let from = '',
             to = '';
         if (customFromDate && customToDate) {
@@ -120,5 +126,68 @@ export class Fetcher {
             console.log('error: ', error);
             return `Can't fetch any contribution. Please check your username 😬`;
         }
+    }
+    private async fetchPublicContributions(
+        days: number,
+        customFromDate?: string,
+        customToDate?: string,
+    ): Promise<UserDetails | string> {
+        try {
+            const response = await axios.get<string>(
+                `https://github.com/users/${encodeURIComponent(this.username)}/contributions`,
+                {
+                    responseType: 'text',
+                    headers: { 'User-Agent': 'github-readme-activity-graph' },
+                },
+            );
+
+            const calendar = Fetcher.parseCalendarHtml(response.data);
+            if (calendar.length === 0) {
+                return `Can't fetch any contribution. Please check your username \u{1F62C}`;
+            }
+
+            const today = moment().format('YYYY-MM-DD');
+            const selected =
+                customFromDate && customToDate
+                    ? calendar.filter(
+                          (day) =>
+                              day.date >= moment(customFromDate).format('YYYY-MM-DD') &&
+                              day.date <= moment(customToDate).format('YYYY-MM-DD'),
+                      )
+                    : calendar.filter((day) => day.date <= today).slice(-days);
+
+            return {
+                name: this.username,
+                contributions: selected.map((day) => ({
+                    contributionCount: day.contributionCount,
+                    date: moment(day.date, moment.ISO_8601).date().toString(),
+                })),
+            };
+        } catch (error) {
+            console.log('error: ', error);
+            return `Can't fetch any contribution. Please check your username \u{1F62C}`;
+        }
+    }
+
+    private static parseCalendarHtml(html: string): Array<ContributionDay & { date: string }> {
+        // Exact per-day counts live in the tooltip text, not on the cell itself;
+        // the cell only carries a 0-4 intensity level.
+        const countById = new Map<string, number>();
+        const tooltip =
+            /<tool-tip\b[^>]*\bfor="(contribution-day-component-[\w-]+)"[^>]*>([^<]*)<\/tool-tip>/g;
+        for (let match = tooltip.exec(html); match !== null; match = tooltip.exec(html)) {
+            const leading = /^(\d+)\s+contribution/.exec(match[2].trim());
+            countById.set(match[1], leading ? parseInt(leading[1], 10) : 0);
+        }
+
+        const calendar: Array<ContributionDay & { date: string }> = [];
+        const cell = /<td\b[^>]*\bdata-date="(\d{4}-\d{2}-\d{2})"[^>]*>/g;
+        for (let match = cell.exec(html); match !== null; match = cell.exec(html)) {
+            const id = /\bid="(contribution-day-component-[\w-]+)"/.exec(match[0]);
+            const count = id ? countById.get(id[1]) : undefined;
+            calendar.push({ date: match[1], contributionCount: count === undefined ? 0 : count });
+        }
+
+        return calendar.sort((a, b) => a.date.localeCompare(b.date));
     }
 }
