@@ -16,6 +16,12 @@ app.get('/graph', handlers.getGraph);
 
 app.get('/data', handlers.getData);
 
-app.listen(port, (): void => {
-    console.log(`Server is Running on Port ${port}`);
-});
+// On Vercel the platform owns the socket, so binding a port there crashes the
+// function. Listen only when this file is run directly.
+if (!process.env.VERCEL) {
+    app.listen(port, (): void => {
+        console.log(`Server is Running on Port ${port}`);
+    });
+}
+
+export default app;
